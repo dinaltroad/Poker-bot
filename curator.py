@@ -366,6 +366,7 @@ def collect():
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "collect":
+        flush_updates()
         collect()
     elif mode == "publish":
         publish_one()
