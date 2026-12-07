@@ -1,0 +1,19 @@
+name: collect
+on:
+  schedule:
+    - cron: "30 8 * * *"   # 8:30 UTC = 11:30 МСК
+  workflow_dispatch: {}
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install requests beautifulsoup4
+      - run: python curator.py collect
+        env:
+          BOT_TOKEN: ${{ secrets.CURATOR_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          WAIT_SECONDS: "1800"
