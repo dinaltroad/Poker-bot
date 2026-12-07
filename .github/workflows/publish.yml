@@ -1,4 +1,4 @@
-name: collect
+name: publish
 permissions:
   contents: write
 on:
