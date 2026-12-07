@@ -273,14 +273,14 @@ def send_digest(candidates: list):
 
 def wait_for_reply():
     """Ждёт ответ админа. Возвращает список номеров, [] при отказе, None при таймауте."""
+    global OFFSET
     print(f"Жду ответ админа {WAIT_SECONDS} секунд...")
     deadline = time.time() + WAIT_SECONDS
-    offset = 0
     admin_id = int(ADMIN_CHAT_ID)
     while time.time() < deadline:
         try:
-            r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
-                             params={"offset": offset, "timeout": 25}, timeout=40)
+             r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+                             params={"offset": OFFSET, "timeout": 25}, timeout=40)
             data = r.json()
         except Exception as e:
             print("getUpdates ошибка:", e)
@@ -291,7 +291,7 @@ def wait_for_reply():
             time.sleep(5)
             continue
         for upd in data.get("result", []):
-            offset = upd["update_id"] + 1
+            OFFSET = upd["update_id"] + 1
             msg = upd.get("message") or {}
             if (msg.get("chat") or {}).get("id") != admin_id:
                 continue
