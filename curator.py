@@ -103,6 +103,14 @@ def api(method: str, **params):
         raise RuntimeError(f"{method}: {data}")
     return data["result"]
 
+def flush_updates():
+    """Подтверждает все старые обновления, чтобы прошлые ответы не срабатывали заново."""
+    global OFFSET
+    data = api("getUpdates", offset=-1, timeout=0)
+    result = data.get("result", [])
+    if result:
+        OFFSET = result[-1]["update_id"] + 1
+
 # ------------------- Сбор данных -------------------
 
 def fetch_channel(name: str) -> dict:
