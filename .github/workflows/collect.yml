@@ -1,4 +1,6 @@
 name: collect
+permissions:
+  contents: write
 on:
   schedule:
     - cron: "30 8 * * *"   # 8:30 UTC = 11:30 МСК
