@@ -1,0 +1,370 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Куратор: собирает посты из покерных каналов (веб-версии t.me/s/...),
+шлёт подборку на подтверждение админу и публикует одобренные посты
+по очереди из queue.json.
+
+Режимы запуска:
+    python curator.py collect   # собрать кандидатов -> спросить -> в очередь
+    python curator.py publish   # выпустить один пост из очереди
+    python curator.py whoami    # показать, кто писал боту (чтобы узнать свой chat_id)
+"""
+
+import os
+import re
+import json
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+import requests
+from bs4 import BeautifulSoup
+
+# ------------------- Конфиг -------------------
+
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+CHANNEL_ID = os.environ.get("CHANNEL_ID", "")        # например @my_poker_channel
+ADMIN_CHAT_ID = os.environ.get("ADMIN_CHAT_ID", "")  # числовой id админа
+
+CHANNELS = [
+    "pokerinside",
+    "gipsyteamrussia",
+    "pokerok_official",
+    "pekarstas_live",
+    "worldpokerdealsRU",
+]
+
+QUEUE_FILE = "queue.json"
+MAX_PER_CHANNEL = 2      # квота на канал
+MAX_CANDIDATES = 8       # сколько постов максимум показывать на подтверждение
+MIN_VIRALITY = 5.0       # минимум % просмотров от подписчиков
+MAX_POST_AGE_HOURS = 36  # посты старше этого — мимо
+
+WAIT_SECONDS = int(os.environ.get("WAIT_SECONDS", "1800"))  # сколько ждать ответа
+
+KEYWORDS = (
+    "покер", "турнир", "серия", "фонд", "гарантия", "бай-ин", "байин",
+    "финальный стол", "браслет", "wsop", "triton", "ept", "wpt", "rpt",
+    "раздача", "рука", "кк", "аа", "префлоп", "постфлоп", "блайнд",
+    "лимпер", "липер", "plo", "олимп", "хедз-ап", "чемпион", "рум", "gg",
+    "регуляр", "колл", "рейз", "all-in", "олл-ин", "чип", "стек",
+    "фриролл", "сателлит", "мэйн", "main event", "номинал",
+)
+
+STOP_PATTERNS = ("эфир", "трансляц", "амбассадор", "голос рума",
+                 "промокод", "реклама", "хандра", "погода")
+
+HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36")
+}
+
+# ------------------- Парсинг чисел и реакций -------------------
+
+def parse_count(s: str) -> int:
+    """'2,36K' -> 2360; '1,000' -> 1000; '482' -> 482; '1.2M' -> 1200000."""
+    s = s.strip().lower().replace("\u202f", "").replace(" ", "")
+    m = re.match(r"^([\d.,]+)([kкmм]?)$", s)
+    if not m:
+        return 0
+    numstr = m.group(1)
+    mult = {"k": 1000, "к": 1000, "m": 1000000, "м": 1000000}.get(m.group(2), 1)
+    # [,.] + ровно 3 цифры в конце — разделитель тысяч; иначе — десятичная запятая
+    if re.search(r"[,.]\d{3}$", numstr):
+        numstr = numstr.replace(",", "").replace(".", "")
+    else:
+        numstr = numstr.replace(",", ".")
+    try:
+        return int(round(float(numstr) * mult))
+    except ValueError:
+        return 0
+
+# Эмодзи, за которым сразу идёт число, — счётчик реакции (🔥7⚡4❤2)
+REACTION_RE = re.compile(r"([\U0001F000-\U0001FAFF\u2600-\u27BF]\uFE0F?)\s*(\d+)")
+
+def parse_reactions(text: str) -> int:
+    return sum(int(n) for _, n in REACTION_RE.findall(text))
+
+def is_poker_post(text: str) -> bool:
+    t = text.lower()
+    if any(s in t for s in STOP_PATTERNS):
+        return False
+    return any(k in t for k in KEYWORDS)
+
+# ------------------- Telegram API -------------------
+
+def api(method: str, **params):
+    r = requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/{method}",
+                      json=params, timeout=40)
+    data = r.json()
+    if not data.get("ok"):
+        raise RuntimeError(f"{method}: {data}")
+    return data["result"]
+
+# ------------------- Сбор данных -------------------
+
+def fetch_channel(name: str) -> dict:
+    url = f"https://t.me/s/{name}"
+    r = requests.get(url, headers=HEADERS, timeout=30)
+    r.raise_for_status()
+    html = r.text
+    soup = BeautifulSoup(html, "html.parser")
+
+    subs = 0
+    m = re.search(r"([\d.,]+\s*[KkMmкм]?)\s*subscribers", html, re.I)
+    if m:
+        subs = parse_count(m.group(1))
+
+    now = datetime.now(timezone.utc)
+    posts = []
+    for msg in soup.select("div.tgme_widget_message"):
+        time_tag = msg.find("time")
+        if not time_tag:
+            continue
+        try:
+            posted = datetime.fromisoformat(time_tag.get("datetime", ""))
+        except ValueError:
+            continue
+        if posted.tzinfo is None:
+            posted = posted.replace(tzinfo=timezone.utc)
+        age_h = (now - posted).total_seconds() / 3600
+        if age_h > MAX_POST_AGE_HOURS:
+            continue
+
+        text_div = msg.find("div", class_="tgme_widget_message_text")
+        text = text_div.get_text(" ", strip=True) if text_div else ""
+        if not text:
+            continue
+
+        footer = msg.find("div", class_="tgme_widget_message_footer")
+        ftext = footer.get_text(" ", strip=True) if footer else ""
+
+        views = 0
+        mv = re.search(r"([\d.,]+\s*[KkMmкм]?)\s*views", ftext, re.I)
+        if mv:
+            views = parse_count(mv.group(1))
+        reactions = parse_reactions(ftext)
+
+        link = ""
+        a = msg.find("a", class_="tgme_widget_message_date")
+        if a:
+            link = a.get("href", "")
+
+        photo = ""
+        pw = msg.find("div", class_="tgme_widget_message_photo_wrap")
+        if pw and pw.get("style"):
+            murl = re.search(r"url\('([^']+)'\)", pw["style"])
+            if murl:
+                photo = murl.group(1)
+
+        posts.append({
+            "source": name, "text": text, "views": views,
+            "reactions": reactions, "link": link, "photo": photo,
+        })
+
+    return {"name": name, "subs": subs, "posts": posts}
+
+def collect_candidates() -> list:
+    candidates = []
+    for name in CHANNELS:
+        try:
+            ch = fetch_channel(name)
+        except Exception as e:
+            print(f"⚠ {name}: ошибка — {e}")
+            continue
+        subs = ch["subs"]
+        scored = []
+        for p in ch["posts"]:
+            virality = (p["views"] / subs * 100) if subs else 0
+            react_rate = (p["reactions"] / p["views"] * 100) if p["views"] else 0
+            p["virality"] = round(virality, 1)
+            p["score"] = round(virality + react_rate * 2, 1)
+            if virality < MIN_VIRALITY or not is_poker_post(p["text"]):
+                continue
+            scored.append(p)
+        scored.sort(key=lambda x: -x["score"])
+        candidates.extend(scored[:MAX_PER_CHANNEL])
+    candidates.sort(key=lambda x: -x["score"])
+    return candidates[:MAX_CANDIDATES]
+
+# ------------------- Очередь и публикация -------------------
+
+def load_queue() -> dict:
+    if os.path.exists(QUEUE_FILE):
+        with open(QUEUE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    return {"items": []}
+
+def save_queue(queue: dict):
+    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
+        json.dump(queue, f, ensure_ascii=False, indent=2)
+
+def git_commit(message: str):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        print("(локальный запуск — git-коммит пропущен)")
+        return
+    try:
+        subprocess.run(["git", "config", "user.name", "curator-bot"], check=True)
+        subprocess.run(["git", "config", "user.email", "actions@github.com"], check=True)
+        subprocess.run(["git", "add", QUEUE_FILE], check=True)
+        subprocess.run(["git", "commit", "-m", message], check=False)
+        subprocess.run(["git", "push"], check=True)
+    except Exception as e:
+        print(f"⚠ git не сработал: {e}")
+
+def build_item(p: dict) -> dict:
+    text = p["text"].strip()
+    if len(text) > 850:
+        text = text[:847].rstrip() + "…"
+    return {
+        "text": text,
+        "photo": p.get("photo", ""),
+        "link": p.get("link", ""),
+        "source": p["source"],
+    }
+
+def format_caption(item: dict) -> str:
+    return f"{item['text']}\n\n📦 По материалам @{item['source']}\n{item['link']}"
+
+def publish_one():
+    queue = load_queue()
+    items = queue.get("items", [])
+    if not items:
+        print("Очередь пуста — публиковать нечего.")
+        return
+    item = items.pop(0)
+    caption = format_caption(item)
+    ok = False
+    if item.get("photo"):
+        try:
+            api("sendPhoto", chat_id=CHANNEL_ID, photo=item["photo"], caption=caption)
+            ok = True
+        except Exception as e:
+            print("sendPhoto не сработал, пробую текстом:", e)
+    if not ok:
+        api("sendMessage", chat_id=CHANNEL_ID, text=caption)
+    save_queue(queue)
+    git_commit(f"curator: published post from @{item['source']}")
+    print("Опубликовано:", item["link"])
+
+# ------------------- Диалог с админом -------------------
+
+def send_digest(candidates: list):
+    lines = ["🃏 Подборка постов на подтверждение:", ""]
+    for i, p in enumerate(candidates, 1):
+        lines.append(f"{i}) @{p['source']} | вирал. {p['virality']}% | 👁 {p['views']} | 🔥 {p['reactions']}")
+        preview = p["text"][:110] + ("…" if len(p["text"]) > 110 else "")
+        lines.append("   " + preview)
+        lines.append("   " + p["link"])
+    lines.append("")
+    lines.append("Пришли номера постов, которые публиковать (например: 1, 3).")
+    lines.append("Можно написать «все» или «нет».")
+    api("sendMessage", chat_id=ADMIN_CHAT_ID, text="\n".join(lines))
+
+def wait_for_reply():
+    """Ждёт ответ админа. Возвращает список номеров, [] при отказе, None при таймауте."""
+    print(f"Жду ответ админа {WAIT_SECONDS} секунд...")
+    deadline = time.time() + WAIT_SECONDS
+    offset = 0
+    admin_id = int(ADMIN_CHAT_ID)
+    while time.time() < deadline:
+        try:
+            r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+                             params={"offset": offset, "timeout": 25}, timeout=40)
+            data = r.json()
+        except Exception as e:
+            print("getUpdates ошибка:", e)
+            time.sleep(5)
+            continue
+        if not data.get("ok"):
+            print("getUpdates:", data)
+            time.sleep(5)
+            continue
+        for upd in data.get("result", []):
+            offset = upd["update_id"] + 1
+            msg = upd.get("message") or {}
+            if (msg.get("chat") or {}).get("id") != admin_id:
+                continue
+            text = (msg.get("text") or "").strip().lower()
+            if text in ("нет", "стоп", "-", "х"):
+                return []
+            if text in ("все", "всё"):
+                return None  # сигнал "одобрить всё"
+            nums = re.findall(r"\d+", text)
+            if nums:
+                return [int(n) for n in nums]
+            api("sendMessage", chat_id=admin_id,
+                text="Не поняла ответа 🙂 Пришли номера постов (например: 1, 3), «все» или «нет».")
+    return None
+
+def whoami():
+    r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=0", timeout=30)
+    data = r.json()
+    if not data.get("ok"):
+        print(data)
+        return
+    chats = {}
+    for upd in data.get("result", []):
+        msg = upd.get("message") or upd.get("channel_post") or {}
+        chat = msg.get("chat") or {}
+        if chat.get("id"):
+            chats[chat["id"]] = chat.get("title") or chat.get("username") or chat.get("first_name")
+    if not chats:
+        print("Пока никто не писал боту. Напиши ему что-нибудь в личку и повтори.")
+    for cid, name in chats.items():
+        print(f"chat_id={cid}  ({name})")
+
+# ------------------- Режим collect -------------------
+
+def collect():
+    candidates = collect_candidates()
+    if not candidates:
+        print("Кандидатов нет — подтверждение не отправляю.")
+        return
+    if not BOT_TOKEN:
+        print("(BOT_TOKEN не задан — просто печатаю подборку)")
+        for i, p in enumerate(candidates, 1):
+            print(f"{i}. @{p['source']} | score={p['score']} | {p['text'][:100]}")
+        return
+
+    send_digest(candidates)
+    reply = wait_for_reply()
+
+    if reply is None and candidates:
+        approved = list(candidates)          # «все»
+    elif reply is None:
+        approved = []                        # таймаут
+    else:
+        approved = [candidates[n - 1] for n in reply if 1 <= n <= len(candidates)]
+
+    if not approved:
+        api("sendMessage", chat_id=ADMIN_CHAT_ID, text="Ок, сегодня без публикаций 🙂")
+        print("Админ ничего не одобрил.")
+        return
+
+    queue = load_queue()
+    queue.setdefault("items", []).extend(build_item(p) for p in approved)
+    save_queue(queue)
+    git_commit(f"curator: +{len(approved)} постов в очередь")
+
+    nums = ", ".join(str(candidates.index(p) + 1) for p in approved)
+    api("sendMessage", chat_id=ADMIN_CHAT_ID,
+        text=f"✅ Запланировал {len(approved)} пост(а/ов) (№{nums}). "
+             f"Выходить будут по одному каждые 3 часа.\n"
+             f"Подправить можно в файле queue.json до выхода.")
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    if mode == "collect":
+        collect()
+    elif mode == "publish":
+        publish_one()
+    elif mode == "whoami":
+        whoami()
+    else:
+        print("Использование: python curator.py collect|publish|whoami")
+
+if __name__ == "__main__":
+    main()
