@@ -285,7 +285,8 @@ def send_digest(candidates: list):
     lines.append("")
     lines.append("Пришли номера постов, которые публиковать (например: 1, 3).")
     lines.append("Можно написать «все» или «нет».")
-    api("sendMessage", chat_id=ADMIN_CHAT_ID, text="\n".join(lines))
+    api("sendMessage", chat_id=ADMIN_CHAT_ID, text="\n".join(lines),
+        disable_web_page_preview=True)
 
 def wait_for_reply():
     """Ждёт ответ админа. Возвращает список номеров, [] при отказе, None при таймауте."""
