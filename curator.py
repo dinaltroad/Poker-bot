@@ -131,15 +131,27 @@ def tg_html(node) -> str:
     for tag in node.find_all(True):
         if not isinstance(tag, Tag):
             continue
+        # эмодзи-картинка <i class="emoji"> -> просто символ эмодзи
+        if tag.name == "i" and "emoji" in (tag.get("class") or []):
+            tag.replace_with(tag.get_text())
+            continue
         if tag.name in TG_TAGS:
-            continue                        # Telegram их и так понимает
+            if tag.name == "a":
+                href = tag.get("href", "")
+                if not href or href.startswith("?"):
+                    tag.unwrap()            # ссылка на хештег внутри t.me — не нужна
+                    continue
+                tag.attrs = {"href": href}  # оставляем только href
+            else:
+                tag.attrs = {}              # срезаем class/style/onclick/…
+            continue
         if tag.name in RENAME_TAGS:
             tag.name = RENAME_TAGS[tag.name]
-        elif tag.name == "tg-emoji":        # эмодзи Telegram — оставляем текст
-            tag.replace_with(tag.get_text())
+            tag.attrs = {}
         else:
-            tag.unwrap()                    # чужие теги разворачиваем, сохранив содержимое
+            tag.unwrap()
     return node.decode_contents()
+
 
 # ------------------- Сбор данных -------------------
 
