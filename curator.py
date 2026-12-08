@@ -180,7 +180,12 @@ def fetch_channel(name: str) -> dict:
 
     return {"name": name, "subs": subs, "posts": posts}
 
+LOOSE_CACHE: list = []          # мягкие кандидаты текущего прогона
+LOOSE_VIRALITY_FACTOR = 0.6     # мягкий порог виральности
+
 def collect_candidates() -> list:
+    global LOOSE_CACHE
+    LOOSE_CACHE = []
     candidates = []
     for name in CHANNELS:
         try:
@@ -195,13 +200,17 @@ def collect_candidates() -> list:
             react_rate = (p["reactions"] / p["views"] * 100) if p["views"] else 0
             p["virality"] = round(virality, 1)
             p["score"] = round(virality + react_rate * 2, 1)
-            if virality < MIN_VIRALITY or not is_poker_post(p["text"]):
-                continue
-            scored.append(p)
+            strict = virality >= MIN_VIRALITY and is_poker_post(p["text"])
+            if strict:
+                scored.append(p)
+            elif virality >= MIN_VIRALITY * LOOSE_VIRALITY_FACTOR:
+                # почти-подошёл: не дотягивает по теме либо по виральности
+                LOOSE_CACHE.append(p)
         scored.sort(key=lambda x: -x["score"])
         candidates.extend(scored[:MAX_PER_CHANNEL])
     candidates.sort(key=lambda x: -x["score"])
     return candidates[:MAX_CANDIDATES]
+
 
 # ------------------- Очередь и публикация -------------------
 
@@ -367,8 +376,7 @@ def post_key(p: dict) -> str:
     return p.get("url") or p.get("link") or (p.get("text") or "")[:100]
 
 def collect_loose_candidates() -> list:
-    # Заглушка: сюда добавим мягкий фильтр, когда пришлёшь свой текущий
-    return []
+    return LOOSE_CACHE
 
 def collect():
     candidates = collect_candidates()
