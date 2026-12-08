@@ -41,7 +41,7 @@ CHANNELS = [
     "tuz_korol",
     "babyshark4",
 ]
-
+OFFSET = 0
 QUEUE_FILE = "queue.json"
 MAX_PER_CHANNEL = 3      # квота на канал
 MAX_CANDIDATES = 10       # сколько постов максимум показывать на подтверждение
