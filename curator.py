@@ -250,7 +250,7 @@ def build_item(p: dict) -> dict:
     }
 
 def format_caption(item: dict) -> str:
-    return f"{item['text']}\n\n📦 По материалам @{item['source']}\n{item['link']}"
+    return item["text"]
 
 def publish_one():
     queue = load_queue()
