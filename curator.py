@@ -49,7 +49,7 @@ MAX_CANDIDATES = 10       # сколько постов максимум пок�
 MIN_VIRALITY = 5.0       # минимум % просмотров от подписчиков
 MAX_POST_AGE_HOURS = 36  # посты старше этого — мимо
 
-WAIT_SECONDS = int(os.environ.get("WAIT_SECONDS", "1800"))  # сколько ждать ответа
+WAIT_SECONDS = int(os.environ.get("WAIT_SECONDS", "600"))  # сколько ждать ответа
 
 KEYWORDS = (
     "покер", "турнир", "серия", "фонд", "гарантия", "бай-ин", "байин",
