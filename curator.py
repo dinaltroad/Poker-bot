@@ -295,7 +295,10 @@ def publish_one():
         except Exception as e:
             print("sendPhoto не сработал, пробую текстом:", e)
     if not ok:
-        api("sendMessage", chat_id=CHANNEL_ID, text=caption)
+        text = item["text"]
+if item.get("link"):
+    text = f"{text}\n\n{item['link']}"
+api("sendMessage", chat_id=CHANNEL_ID, text=text)
     save_queue(queue)
     git_commit(f"curator: published post from @{item['source']}")
     print("Опубликовано:", item["link"])
