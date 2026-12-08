@@ -39,6 +39,7 @@ CHANNELS = [
     "pokeroffru",     # без двойной собаки!
     "shahovez",
     "tuz_korol",
+    "pokerflow_news",
     "babyshark4",
 ]
 OFFSET = 0
