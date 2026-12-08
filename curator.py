@@ -281,7 +281,7 @@ def wait_for_reply():
         try:
              r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
                              params={"offset": OFFSET, "timeout": 25}, timeout=40)
-            data = r.json()
+             data = r.json()
         except Exception as e:
             print("getUpdates ошибка:", e)
             time.sleep(5)
