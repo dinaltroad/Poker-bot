@@ -34,6 +34,12 @@ CHANNELS = [
     "pokerok_official",
     "pekarstas_live",
     "worldpokerdealsRU",
+    "blefach",
+    "Agamepoker",
+    "pokeroffru",     # без двойной собаки!
+    "shahovez",
+    "tuz_korol",
+    "babyshark4",
 ]
 
 QUEUE_FILE = "queue.json"
