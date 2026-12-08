@@ -20,7 +20,7 @@ import time
 from datetime import datetime, timezone
 
 import requests
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 # ------------------- Конфиг -------------------
 
@@ -118,6 +118,29 @@ def flush_updates():
     if result:
         OFFSET = result[-1]["update_id"] + 1
 
+# ------------------- Разметка -------------------
+
+TG_TAGS = {"br", "a", "b", "i", "u", "s", "code", "pre", "blockquote"}
+RENAME_TAGS = {"strong": "b", "em": "i", "ins": "u", "strike": "s", "del": "s"}
+DROP_TAGS = ("script", "style", "noscript")
+
+def tg_html(node) -> str:
+    """HTML поста в разметке, которую понимает Telegram (parse_mode='HTML')."""
+    for t in node(DROP_TAGS):
+        t.decompose()
+    for tag in node.find_all(True):
+        if not isinstance(tag, Tag):
+            continue
+        if tag.name in TG_TAGS:
+            continue                        # Telegram их и так понимает
+        if tag.name in RENAME_TAGS:
+            tag.name = RENAME_TAGS[tag.name]
+        elif tag.name == "tg-emoji":        # эмодзи Telegram — оставляем текст
+            tag.replace_with(tag.get_text())
+        else:
+            tag.unwrap()                    # чужие теги разворачиваем, сохранив содержимое
+    return node.decode_contents()
+
 # ------------------- Сбор данных -------------------
 
 def fetch_channel(name: str) -> dict:
@@ -148,346 +171,4 @@ def fetch_channel(name: str) -> dict:
         if age_h > MAX_POST_AGE_HOURS:
             continue
 
-        text_div = msg.find("div", class_="tgme_widget_message_text")
-        text = text_div.get_text(" ", strip=True) if text_div else ""
-        if not text:
-            continue
-
-        footer = msg.find("div", class_="tgme_widget_message_footer")
-        ftext = footer.get_text(" ", strip=True) if footer else ""
-
-        views = 0
-        mv = re.search(r"([\d.,]+\s*[KkMmкм]?)\s*views", ftext, re.I)
-        if mv:
-            views = parse_count(mv.group(1))
-        reactions = parse_reactions(ftext)
-
-        link = ""
-        a = msg.find("a", class_="tgme_widget_message_date")
-        if a:
-            link = a.get("href", "")
-
-        photo = ""
-        pw = msg.find("div", class_="tgme_widget_message_photo_wrap")
-        if pw and pw.get("style"):
-            murl = re.search(r"url\('([^']+)'\)", pw["style"])
-            if murl:
-                photo = murl.group(1)
-
-        posts.append({
-            "source": name, "text": text, "views": views,
-            "reactions": reactions, "link": link, "photo": photo,
-        })
-
-    return {"name": name, "subs": subs, "posts": posts}
-
-LOOSE_CACHE: list = []          # мягкие кандидаты текущего прогона
-LOOSE_VIRALITY_FACTOR = 0.6     # мягкий порог виральности
-
-def collect_candidates() -> list:
-    global LOOSE_CACHE
-    LOOSE_CACHE = []
-    candidates = []
-    for name in CHANNELS:
-        try:
-            ch = fetch_channel(name)
-        except Exception as e:
-            print(f"⚠ {name}: ошибка — {e}")
-            continue
-        subs = ch["subs"]
-        scored = []
-        for p in ch["posts"]:
-            virality = (p["views"] / subs * 100) if subs else 0
-            react_rate = (p["reactions"] / p["views"] * 100) if p["views"] else 0
-            p["virality"] = round(virality, 1)
-            p["score"] = round(virality + react_rate * 2, 1)
-            strict = virality >= MIN_VIRALITY and is_poker_post(p["text"])
-            if strict:
-                scored.append(p)
-            elif virality >= MIN_VIRALITY * LOOSE_VIRALITY_FACTOR:
-                # почти-подошёл: не дотягивает по теме либо по виральности
-                LOOSE_CACHE.append(p)
-        scored.sort(key=lambda x: -x["score"])
-        candidates.extend(scored[:MAX_PER_CHANNEL])
-    candidates.sort(key=lambda x: -x["score"])
-    return candidates[:MAX_CANDIDATES]
-
-
-# ------------------- Очередь и публикация -------------------
-
-def load_queue() -> dict:
-    if os.path.exists(QUEUE_FILE):
-        with open(QUEUE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    return {"items": []}
-
-PROCESSED_FILE = "processed.json"
-
-
-def load_processed():
-    try:
-        with open(PROCESSED_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return []
-
-
-def save_processed(items):
-    with open(PROCESSED_FILE, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False, indent=2)
-
-def save_queue(queue: dict):
-    with open(QUEUE_FILE, "w", encoding="utf-8") as f:
-        json.dump(queue, f, ensure_ascii=False, indent=2)
-
-RESERVE_FILE = "reserve.json"
-
-def load_reserve() -> dict:
-    if os.path.exists(RESERVE_FILE):
-        with open(RESERVE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    return {"items": []}
-
-def save_reserve(reserve: dict):
-    with open(RESERVE_FILE, "w", encoding="utf-8") as f:
-        json.dump(reserve, f, ensure_ascii=False, indent=2)
-
-def git_commit(message: str):
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        print("(локальный запуск — git-коммит пропущен)")
-        return
-    try:
-        subprocess.run(["git", "config", "user.name", "curator-bot"], check=True)
-        subprocess.run(["git", "config", "user.email", "actions@github.com"], check=True)
-        subprocess.run(["git", "add", "--all"], check=True)
-        subprocess.run(["git", "commit", "-m", message], check=False)
-        subprocess.run(["git", "push"], check=True)
-    except Exception as e:
-        print(f"⚠ git не сработал: {e}")
-
-
-def build_item(p: dict) -> dict:
-    text = p["text"].strip()
-    if len(text) > 850:
-        text = text[:847].rstrip() + "…"
-    return {
-        "text": text,
-        "photo": p.get("photo", ""),
-        "link": p.get("link", ""),
-        "source": p["source"],
-    }
-
-def format_caption(item: dict) -> str:
-    return item["text"]
-
-def publish_one():
-    queue = load_queue()
-    items = queue.get("items", [])
-    if not items:
-        print("Очередь пуста — публиковать нечего.")
-        return
-    item = items.pop(0)
-
-    caption = format_caption(item)
-    if item.get("link"):
-        caption = f"{caption}\n\n{item['link']}"
-
-    ok = False
-    if item.get("photo"):
-        try:
-            api("sendPhoto", chat_id=CHANNEL_ID, photo=item["photo"], caption=caption)
-            ok = True
-        except Exception as e:
-            print("sendPhoto не сработал, пробую текстом:", e)
-    if not ok:
-        api("sendMessage", chat_id=CHANNEL_ID, text=caption)
-
-    save_queue(queue)
-    git_commit(f"curator: published post from @{item['source']}")
-    print("Опубликовано:", item["link"])
-
-# ------------------- Диалог с админом -------------------
-
-def send_digest(candidates: list):
-    lines = ["🃏 Подборка постов на подтверждение:", ""]
-    for i, p in enumerate(candidates, 1):
-        lines.append(f"{i}) @{p['source']} | вирал. {p['virality']}% | 👁 {p['views']} | 🔥 {p['reactions']}")
-        preview = p["text"][:110] + ("…" if len(p["text"]) > 110 else "")
-        lines.append("   " + preview)
-        lines.append("   " + p["link"])
-    lines.append("")
-    lines.append("Пришли номера постов, которые публиковать (например: 1, 3).")
-    lines.append("Можно написать «все» или «нет».")
-    api("sendMessage", chat_id=ADMIN_CHAT_ID, text="\n".join(lines),
-        disable_web_page_preview=True)
-
-def wait_for_reply():
-    """Ждёт ответ админа. Возвращает список номеров, [] при отказе, None при таймауте."""
-    global OFFSET
-    print(f"Жду ответ админа {WAIT_SECONDS} секунд...")
-    deadline = time.time() + WAIT_SECONDS
-    admin_id = int(ADMIN_CHAT_ID)
-    flush_old_updates()
-    while time.time() < deadline:
-        try:
-             r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
-                             params={"offset": OFFSET, "timeout": 25}, timeout=40)
-             data = r.json()
-        except Exception as e:
-            print("getUpdates ошибка:", e)
-            time.sleep(5)
-            continue
-        if not data.get("ok"):
-            print("getUpdates:", data)
-            time.sleep(5)
-            continue
-        for upd in data.get("result", []):
-            OFFSET = upd["update_id"] + 1
-            msg = upd.get("message") or {}
-            if (msg.get("chat") or {}).get("id") != admin_id:
-                continue
-            text = (msg.get("text") or "").strip().lower()
-            print(f"Получил от админа: {text!r}")   # <<< добавить эту строку
-            if text in ("нет", "стоп", "-", "х"):
-                return []
-            if text in ("все", "всё"):
-                return None  # сигнал "одобрить всё"
-            nums = re.findall(r"\d+", text)
-            if nums:
-                return [int(n) for n in nums]
-            api("sendMessage", chat_id=admin_id,
-                text="Не поняла ответа 🙂 Пришли номера постов (например: 1, 3), «все» или «нет».")
-    return None
-
-def flush_old_updates():
-    """Пропускает все накопившиеся старые сообщения."""
-    global OFFSET
-    try:
-        r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
-                         params={"offset": -1, "timeout": 0}, timeout=40)
-        res = r.json().get("result", [])
-        if res:
-            OFFSET = res[-1]["update_id"] + 1
-            print(f"Пропустил старых обновлений: {OFFSET - 1}")
-    except Exception as e:
-        print("flush getUpdates:", e)
-
-def whoami():
-    r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=0", timeout=30)
-    data = r.json()
-    if not data.get("ok"):
-        print(data)
-        return
-    chats = {}
-    for upd in data.get("result", []):
-        msg = upd.get("message") or upd.get("channel_post") or {}
-        chat = msg.get("chat") or {}
-        if chat.get("id"):
-            chats[chat["id"]] = chat.get("title") or chat.get("username") or chat.get("first_name")
-    if not chats:
-        print("Пока никто не писал боту. Напиши ему что-нибудь в личку и повтори.")
-    for cid, name in chats.items():
-        print(f"chat_id={cid}  ({name})")
-
-# ------------------- Режим collect -------------------
-
-MIN_BATCH = 10  # сколько постов набираем на день
-
-def post_key(p: dict) -> str:
-    return p.get("url") or p.get("link") or (p.get("text") or "")[:100]
-
-def collect_loose_candidates() -> list:
-    return LOOSE_CACHE
-
-def collect():
-    candidates = collect_candidates()
-
-    # <<< не предлагаем то, что уже показывали
-    processed = load_processed()
-    candidates = [p for p in candidates if post_key(p) not in processed]
-
-    reserve = load_reserve()
-
-    # <<< добираем из резерва, если строгих не хватает до десятки
-    if len(candidates) < MIN_BATCH and reserve["items"]:
-        need = MIN_BATCH - len(candidates)
-        taken, left = [], []
-        for p in reserve["items"]:
-            if post_key(p) in processed:   # страховка от повторов
-                continue
-            (taken if len(taken) < need else left).append(p)
-        if taken:
-            print(f"Строгих кандидатов {len(candidates)}, добираю {len(taken)} из резерва.")
-            candidates.extend(taken)
-        reserve["items"] = left
-
-    # <<< мягкие посты складываем в резерв
-    loose = collect_loose_candidates()
-    known = {post_key(p) for p in reserve["items"]} | {post_key(p) for p in candidates}
-    loose = [p for p in loose
-             if post_key(p) not in processed and post_key(p) not in known]
-    if loose:
-        print(f"В резерв отправляю {len(loose)} мягких постов.")
-        reserve["items"].extend(loose)
-
-    save_reserve(reserve)
-
-    if not candidates:
-        print("Кандидатов нет — подтверждение не отправляю.")
-        api("sendMessage", chat_id=ADMIN_CHAT_ID, text="Новинок нет 🙂")
-        return
-    if not BOT_TOKEN:
-        print("(BOT_TOKEN не задан — просто печатаю подборку)")
-        for i, p in enumerate(candidates, 1):
-            print(f"{i}. @{p['source']} | score={p['score']} | {p['text'][:100]}")
-        return
-
-    send_digest(candidates)
-    reply = wait_for_reply()
-
-    if reply is None and candidates:
-        approved = list(candidates)          # «все»
-    elif reply is None:
-        approved = []                        # таймаут
-    else:
-        approved = [candidates[n - 1] for n in reply if 1 <= n <= len(candidates)]
-
-    if not approved:
-        api("sendMessage", chat_id=ADMIN_CHAT_ID, text="Ок, сегодня без публикаций 🙂")
-        print("Админ ничего не одобрил.")
-        return
-
-    queue = load_queue()
-    queue.setdefault("items", []).extend(build_item(p) for p in approved)
-    save_queue(queue)
-
-    # <<< запоминаем одобренные посты
-    for p in approved:
-        key = post_key(p)
-        if key not in processed:
-            processed.append(key)
-    save_processed(processed)
-
-    git_commit(f"curator: +{len(approved)} постов в очередь")
-
-    nums = ", ".join(str(candidates.index(p) + 1) for p in approved)
-    api("sendMessage", chat_id=ADMIN_CHAT_ID,
-        text=f"✅ Запланировал {len(approved)} пост(а/ов) (№{nums}). "
-             f"Выходить будут по одному каждые 3 часа.\n"
-             f"Подправить можно в файле queue.json до выхода.")
-
-
-def main():
-    mode = sys.argv[1] if len(sys.argv) > 1 else ""
-    if mode == "collect":
-        flush_updates()
-        collect()
-    elif mode == "publish":
-        publish_one()
-    elif mode == "whoami":
-        whoami()
-    else:
-        print("Использование: python curator.py collect|publish|whoami")
-
-if __name__ == "__main__":
-    main()
+        text_div = msg.find("div",
