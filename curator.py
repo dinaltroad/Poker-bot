@@ -43,8 +43,8 @@ CHANNELS = [
 ]
 
 QUEUE_FILE = "queue.json"
-MAX_PER_CHANNEL = 2      # квота на канал
-MAX_CANDIDATES = 8       # сколько постов максимум показывать на подтверждение
+MAX_PER_CHANNEL = 3      # квота на канал
+MAX_CANDIDATES = 10       # сколько постов максимум показывать на подтверждение
 MIN_VIRALITY = 5.0       # минимум % просмотров от подписчиков
 MAX_POST_AGE_HOURS = 36  # посты старше этого — мимо
 
