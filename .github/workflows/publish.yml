@@ -3,7 +3,7 @@ permissions:
   contents: write
 on:
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "0 9,12,15,18,21 * * *"
   workflow_dispatch: {}
 jobs:
   publish:
@@ -22,3 +22,9 @@ jobs:
           BOT_TOKEN: ${{ secrets.CURATOR_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+      - name: Commit data files
+        run: |
+          git add --all
+          git commit -m "Обновление данных после publish" || echo "Нечего коммитить"
+          git push
+
