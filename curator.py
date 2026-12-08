@@ -230,6 +230,18 @@ def save_queue(queue: dict):
     with open(QUEUE_FILE, "w", encoding="utf-8") as f:
         json.dump(queue, f, ensure_ascii=False, indent=2)
 
+RESERVE_FILE = "reserve.json"
+
+def load_reserve() -> dict:
+    if os.path.exists(RESERVE_FILE):
+        with open(RESERVE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    return {"items": []}
+
+def save_reserve(reserve: dict):
+    with open(RESERVE_FILE, "w", encoding="utf-8") as f:
+        json.dump(reserve, f, ensure_ascii=False, indent=2)
+
 def git_commit(message: str):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("(локальный запуск — git-коммит пропущен)")
