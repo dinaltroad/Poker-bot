@@ -361,13 +361,47 @@ def whoami():
 
 # ------------------- Режим collect -------------------
 
+MIN_BATCH = 10  # сколько постов набираем на день
+
+def post_key(p: dict) -> str:
+    return p.get("url") or p.get("link") or (p.get("text") or "")[:100]
+
+def collect_loose_candidates() -> list:
+    # Заглушка: сюда добавим мягкий фильтр, когда пришлёшь свой текущий
+    return []
+
 def collect():
     candidates = collect_candidates()
 
     # <<< не предлагаем то, что уже показывали
     processed = load_processed()
-    candidates = [p for p in candidates
-                  if (p.get("url") or p.get("link") or (p.get("text") or "")[:100]) not in processed]
+    candidates = [p for p in candidates if post_key(p) not in processed]
+
+    reserve = load_reserve()
+
+    # <<< добираем из резерва, если строгих не хватает до десятки
+    if len(candidates) < MIN_BATCH and reserve["items"]:
+        need = MIN_BATCH - len(candidates)
+        taken, left = [], []
+        for p in reserve["items"]:
+            if post_key(p) in processed:   # страховка от повторов
+                continue
+            (taken if len(taken) < need else left).append(p)
+        if taken:
+            print(f"Строгих кандидатов {len(candidates)}, добираю {len(taken)} из резерва.")
+            candidates.extend(taken)
+        reserve["items"] = left
+
+    # <<< мягкие посты складываем в резерв
+    loose = collect_loose_candidates()
+    known = {post_key(p) for p in reserve["items"]} | {post_key(p) for p in candidates}
+    loose = [p for p in loose
+             if post_key(p) not in processed and post_key(p) not in known]
+    if loose:
+        print(f"В резерв отправляю {len(loose)} мягких постов.")
+        reserve["items"].extend(loose)
+
+    save_reserve(reserve)
 
     if not candidates:
         print("Кандидатов нет — подтверждение не отправляю.")
@@ -400,7 +434,7 @@ def collect():
 
     # <<< запоминаем одобренные посты
     for p in approved:
-        key = p.get("url") or p.get("link") or (p.get("text") or "")[:100]
+        key = post_key(p)
         if key not in processed:
             processed.append(key)
     save_processed(processed)
@@ -412,6 +446,7 @@ def collect():
         text=f"✅ Запланировал {len(approved)} пост(а/ов) (№{nums}). "
              f"Выходить будут по одному каждые 3 часа.\n"
              f"Подправить можно в файле queue.json до выхода.")
+
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
