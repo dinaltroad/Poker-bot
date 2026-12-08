@@ -205,6 +205,21 @@ def load_queue() -> dict:
             return json.load(f)
     return {"items": []}
 
+PROCESSED_FILE = "processed.json"
+
+
+def load_processed():
+    try:
+        with open(PROCESSED_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save_processed(items):
+    with open(PROCESSED_FILE, "w", encoding="utf-8") as f:
+        json.dump(items, f, ensure_ascii=False, indent=2)
+
 def save_queue(queue: dict):
     with open(QUEUE_FILE, "w", encoding="utf-8") as f:
         json.dump(queue, f, ensure_ascii=False, indent=2)
@@ -216,11 +231,12 @@ def git_commit(message: str):
     try:
         subprocess.run(["git", "config", "user.name", "curator-bot"], check=True)
         subprocess.run(["git", "config", "user.email", "actions@github.com"], check=True)
-        subprocess.run(["git", "add", QUEUE_FILE], check=True)
+        subprocess.run(["git", "add", "--all"], check=True)
         subprocess.run(["git", "commit", "-m", message], check=False)
         subprocess.run(["git", "push"], check=True)
     except Exception as e:
         print(f"⚠ git не сработал: {e}")
+
 
 def build_item(p: dict) -> dict:
     text = p["text"].strip()
@@ -328,8 +344,15 @@ def whoami():
 
 def collect():
     candidates = collect_candidates()
+
+    # <<< не предлагаем то, что уже показывали
+    processed = load_processed()
+    candidates = [p for p in candidates
+                  if (p.get("url") or p.get("link") or (p.get("text") or "")[:100]) not in processed]
+
     if not candidates:
         print("Кандидатов нет — подтверждение не отправляю.")
+        api("sendMessage", chat_id=ADMIN_CHAT_ID, text="Новинок нет 🙂")
         return
     if not BOT_TOKEN:
         print("(BOT_TOKEN не задан — просто печатаю подборку)")
@@ -355,6 +378,14 @@ def collect():
     queue = load_queue()
     queue.setdefault("items", []).extend(build_item(p) for p in approved)
     save_queue(queue)
+
+    # <<< запоминаем одобренные посты
+    for p in approved:
+        key = p.get("url") or p.get("link") or (p.get("text") or "")[:100]
+        if key not in processed:
+            processed.append(key)
+    save_processed(processed)
+
     git_commit(f"curator: +{len(approved)} постов в очередь")
 
     nums = ", ".join(str(candidates.index(p) + 1) for p in approved)
