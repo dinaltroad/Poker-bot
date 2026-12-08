@@ -321,6 +321,7 @@ def wait_for_reply():
     print(f"Жду ответ админа {WAIT_SECONDS} секунд...")
     deadline = time.time() + WAIT_SECONDS
     admin_id = int(ADMIN_CHAT_ID)
+    flush_old_updates()
     while time.time() < deadline:
         try:
              r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
@@ -351,6 +352,19 @@ def wait_for_reply():
             api("sendMessage", chat_id=admin_id,
                 text="Не поняла ответа 🙂 Пришли номера постов (например: 1, 3), «все» или «нет».")
     return None
+
+def flush_old_updates():
+    """Пропускает все накопившиеся старые сообщения."""
+    global OFFSET
+    try:
+        r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates",
+                         params={"offset": -1, "timeout": 0}, timeout=40)
+        res = r.json().get("result", [])
+        if res:
+            OFFSET = res[-1]["update_id"] + 1
+            print(f"Пропустил старых обновлений: {OFFSET - 1}")
+    except Exception as e:
+        print("flush getUpdates:", e)
 
 def whoami():
     r = requests.get(f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates?timeout=0", timeout=30)
