@@ -23,3 +23,9 @@ jobs:
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           WAIT_SECONDS: "1800"
+      - name: Commit data files
+        run: |
+          git add --all
+          git commit -m "Обновление данных после collect" || echo "Нечего коммитить"
+          git push
+
