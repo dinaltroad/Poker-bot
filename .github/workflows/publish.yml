@@ -3,7 +3,7 @@ permissions:
   contents: write
 on:
   schedule:
-    - cron: "0 9,12,15,18,21 * * *"
+    - cron: "30 9,12,15,16,17,18,21 * * *"
   workflow_dispatch: {}
 jobs:
   publish:
