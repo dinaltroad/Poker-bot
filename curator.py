@@ -340,6 +340,7 @@ def wait_for_reply():
             if (msg.get("chat") or {}).get("id") != admin_id:
                 continue
             text = (msg.get("text") or "").strip().lower()
+            print(f"Получил от админа: {text!r}")   # <<< добавить эту строку
             if text in ("нет", "стоп", "-", "х"):
                 return []
             if text in ("все", "всё"):
