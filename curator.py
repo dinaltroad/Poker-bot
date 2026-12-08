@@ -511,9 +511,7 @@ def collect():
         for p in loose:                                    # <<< добавляем
             p["added_at"] = now_iso                        # <<< добавляем
         reserve["items"].extend(loose)
-
-
-    save_reserve(reserve)
+        save_reserve(prune_reserve(reserve))    # <<< подрезка и перед сохранением
 
     if not candidates:
         print("Кандидатов нет — подтверждение не отправляю.")
