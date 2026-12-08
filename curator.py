@@ -286,7 +286,27 @@ def save_queue(queue: dict):
         json.dump(queue, f, ensure_ascii=False, indent=2)
 
 RESERVE_FILE = "reserve.json"
+MAX_RESERVE_ITEMS = 10       # максимум записей в резерве
+RESERVE_MAX_AGE_HOURS = 72   # сколько часов пост доживает в резерве
 
+def prune_reserve(reserve: dict) -> dict:
+    """Выбрасывает из резерва устаревшие посты и подрезает до лимита."""
+    now = datetime.now(timezone.utc)
+    fresh = []
+    for p in reserve.get("items", []):
+        ts = p.get("added_at", "")
+        try:
+            dt = datetime.fromisoformat(ts)
+        except ValueError:
+            continue        # записи без метки времени — это старый формат, выбрасываем
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        if (now - dt).total_seconds() / 3600 <= RESERVE_MAX_AGE_HOURS:
+            fresh.append(p)
+    fresh.sort(key=lambda p: p.get("added_at", ""), reverse=True)
+    reserve["items"] = fresh[:MAX_RESERVE_ITEMS]
+    return reserve
+    
 def load_reserve() -> dict:
     if os.path.exists(RESERVE_FILE):
         with open(RESERVE_FILE, encoding="utf-8") as f:
@@ -465,6 +485,7 @@ def collect():
     candidates = [p for p in candidates if post_key(p) not in processed]
 
     reserve = load_reserve()
+    reserve = prune_reserve(reserve)        # <<< добавляем эту строку сюда
 
     # добираем из резерва, если строгих не хватает до десятки
     if len(candidates) < MIN_BATCH and reserve["items"]:
@@ -479,14 +500,18 @@ def collect():
             candidates.extend(taken)
         reserve["items"] = left
 
-    # мягкие посты складываем в резерв
+        # мягкие посты складываем в резерв
     loose = collect_loose_candidates()
     known = {post_key(p) for p in reserve["items"]} | {post_key(p) for p in candidates}
     loose = [p for p in loose
              if post_key(p) not in processed and post_key(p) not in known]
     if loose:
         print(f"В резерв отправляю {len(loose)} мягких постов.")
+        now_iso = datetime.now(timezone.utc).isoformat()   # <<< добавляем
+        for p in loose:                                    # <<< добавляем
+            p["added_at"] = now_iso                        # <<< добавляем
         reserve["items"].extend(loose)
+
 
     save_reserve(reserve)
 
