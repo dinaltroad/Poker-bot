@@ -3,7 +3,7 @@ permissions:
   contents: write
 on:
   schedule:
-    - cron: "30 13 * * *"   # 13:30 UTC = 16:30 МСК
+    - cron: "15 10,20 * * *"   # 13:30 UTC = 16:30 МСК
   workflow_dispatch: {}
 jobs:
   collect:
