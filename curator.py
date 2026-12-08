@@ -286,7 +286,11 @@ def publish_one():
         print("Очередь пуста — публиковать нечего.")
         return
     item = items.pop(0)
+
     caption = format_caption(item)
+    if item.get("link"):
+        caption = f"{caption}\n\n{item['link']}"
+
     ok = False
     if item.get("photo"):
         try:
@@ -295,10 +299,8 @@ def publish_one():
         except Exception as e:
             print("sendPhoto не сработал, пробую текстом:", e)
     if not ok:
-        text = item["text"]
-if item.get("link"):
-    text = f"{text}\n\n{item['link']}"
-api("sendMessage", chat_id=CHANNEL_ID, text=text)
+        api("sendMessage", chat_id=CHANNEL_ID, text=caption)
+
     save_queue(queue)
     git_commit(f"curator: published post from @{item['source']}")
     print("Опубликовано:", item["link"])
