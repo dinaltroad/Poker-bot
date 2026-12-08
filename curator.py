@@ -120,7 +120,7 @@ def flush_updates():
 
 # ------------------- Разметка -------------------
 
-TG_TAGS = {"br", "a", "b", "i", "u", "s", "code", "pre", "blockquote"}
+TG_TAGS = {"a", "b", "i", "u", "s", "code", "pre", "blockquote"}
 RENAME_TAGS = {"strong": "b", "em": "i", "ins": "u", "strike": "s", "del": "s"}
 DROP_TAGS = ("script", "style", "noscript")
 
@@ -128,6 +128,8 @@ def tg_html(node) -> str:
     """HTML поста в разметке, которую понимает Telegram (parse_mode='HTML')."""
     for t in node(DROP_TAGS):
         t.decompose()
+    for br in node.find_all("br"):
+        br.replace_with("\n")               # Telegram понимает \n, но не <br>
     for tag in node.find_all(True):
         if not isinstance(tag, Tag):
             continue
@@ -151,6 +153,7 @@ def tg_html(node) -> str:
         else:
             tag.unwrap()
     return node.decode_contents()
+
 
 
 # ------------------- Сбор данных -------------------
