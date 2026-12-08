@@ -22,7 +22,7 @@ jobs:
           BOT_TOKEN: ${{ secrets.CURATOR_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
-          WAIT_SECONDS: "3600"
+          WAIT_SECONDS: "600"
           PYTHONUNBUFFERED: "1"
       - name: Commit data files
         run: |
