@@ -194,7 +194,8 @@ def fetch_channel(name: str) -> dict:
             continue
         try:
             text_html = tg_html(text_div)           # размеченная версия для публикации
-        except Exception:
+        except Exception as e:
+            print(f"⚠ @{name}: не смог разметить пост — {e}")
             text_html = ""
 
         footer = msg.find("div", class_="tgme_widget_message_footer")
@@ -331,14 +332,51 @@ def git_commit(message: str):
         print(f"⚠ git не сработал: {e}")
 
 
+TAG_RE = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*>")
+
+def truncate_html(html: str, limit: int) -> str:
+    """Обрезает HTML до ~limit видимых символов и закрывает открытые теги."""
+    if len(html) <= limit:
+        return html
+    out, stack, pos, visible = [], [], 0, 0
+    for m in TAG_RE.finditer(html):
+        chunk = html[pos:m.start()]          # текст между тегами
+        if visible + len(chunk) >= limit:
+            out.append(chunk[:limit - visible].rstrip())
+            break
+        out.append(chunk)
+        visible += len(chunk)
+        closing, name = bool(m.group(1)), m.group(2).lower()
+        if not closing:
+            out.append(m.group(0))
+            stack.append(name)
+        else:
+            if stack and stack[-1] == name:
+                stack.pop()
+            out.append(m.group(0))
+        pos = m.end()
+    else:
+        out.append(html[pos:limit - visible].rstrip())
+    text = "".join(out)
+    for name in reversed(stack):             # закрываем то, что осталось открытым
+        text += f"</{name}>"
+    return text.rstrip() + " …"
+
+
 def build_item(p: dict) -> dict:
     plain = p["text"].strip()
     html_text = (p.get("text_html") or "").strip()
-    if len(plain) > 850:
-        # длинный пост публикуем без разметки — обрезка не разрежет тег
-        text = plain[:847].rstrip() + "…"
+    link = p.get("link", "")
+    if p.get("photo"):
+        limit = 1024 - len(link) - 2 - 10        # подпись к фото: минус "\n\n" и запас
     else:
+        limit = 4096 - len(link) - 2 - 10        # обычное сообщение
+    if len(plain) <= limit:
         text = html_text or plain
+    elif html_text:
+        text = truncate_html(html_text, limit)   # длинный пост, но с разметкой
+    else:
+        text = plain[:limit - 1].rstrip() + "…"
     return {
         "text": text,
         "photo": p.get("photo", ""),
