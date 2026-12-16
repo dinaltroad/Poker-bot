@@ -279,6 +279,7 @@ def load_processed():
 
 
 def save_processed(items):
+    items = items[-1000:]   # храним только последние 1000 ключей
     with open(PROCESSED_FILE, "w", encoding="utf-8") as f:
         json.dump(items, f, ensure_ascii=False, indent=2)
 
@@ -562,6 +563,13 @@ def collect():
         return
 
     send_digest(candidates)
+    # все показанные посты больше не показываем — независимо от решения админа
+    for p in candidates:
+        key = post_key(p)
+        if key not in processed:
+            processed.append(key)
+    save_processed(processed)
+
     reply = wait_for_reply()
 
     if reply is None and candidates:
@@ -579,13 +587,6 @@ def collect():
     queue = load_queue()
     queue.setdefault("items", []).extend(build_item(p) for p in approved)
     save_queue(queue)
-
-    # запоминаем одобренные посты
-    for p in approved:
-        key = post_key(p)
-        if key not in processed:
-            processed.append(key)
-    save_processed(processed)
 
     git_commit(f"curator: +{len(approved)} постов в очередь")
 
